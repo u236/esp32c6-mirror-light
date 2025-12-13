@@ -3,32 +3,29 @@
 #include "driver/gpio.h"
 #include "driver/gptimer.h"
 #include "nvs_flash.h"
-
-#define LIGHT_ENDPOINT      1
-#define BUTTON_PIN          9
+#include "config.h"
 
 typedef struct light_data_s
 {
-    uint8_t status;
-    uint8_t level;
-    uint8_t color_h;
-    uint8_t color_s;
+    uint8_t  status;
+    uint8_t  level;
+    uint8_t  color_h;
+    uint8_t  color_s;
     uint16_t color_x;
     uint16_t color_y;
     uint16_t color_temperature;
-    uint8_t color_mode;
+    uint8_t  color_mode;
     uint16_t crc;
 } light_data_t;
-
 
 static const char *tag = "zigbee";
 
 static gptimer_handle_t timer;
 static TaskHandle_t button_handle, timer_handle;
-
 static light_data_t light_data;
+
 static char manufacturer[32], model[32];
-static uint8_t zcl_version = 3, app_version = 1, power_source = 4;
+static uint8_t zcl_version = ZCL_VERSION, app_version = APP_VERSION, power_source = POWER_SOURCE;
 static uint16_t color_temperature_min = 139, color_temperature_max = 500, color_capabilities = 0x0010;
 
 static void IRAM_ATTR button_handler(void *arg)
@@ -142,8 +139,8 @@ static void zigbee_task(void *arg)
     endpoint_config.app_profile_id = ESP_ZB_AF_HA_PROFILE_ID;
     endpoint_config.app_device_id = ESP_ZB_HA_COLOR_DIMMABLE_LIGHT_DEVICE_ID;
 
-    set_zcl_string(manufacturer, "HOMEd");
-    set_zcl_string(model, "Mirror Light");
+    set_zcl_string(manufacturer, MANUFACTURER_NAME);
+    set_zcl_string(model, MODEL_NAME);
 
     esp_zb_basic_cluster_add_attr(attr_list_basic, ESP_ZB_ZCL_ATTR_BASIC_ZCL_VERSION_ID, &zcl_version);
     esp_zb_basic_cluster_add_attr(attr_list_basic, ESP_ZB_ZCL_ATTR_BASIC_APPLICATION_VERSION_ID, &app_version);
@@ -292,7 +289,7 @@ void app_main(void)
     timer_callbacks.on_alarm = timer_handler;
 
     memset(&alarm_config, 0, sizeof(alarm_config));
-    alarm_config.alarm_count = timer_config.resolution_hz * 10;
+    alarm_config.alarm_count = timer_config.resolution_hz * BUTTON_TIMEOUT;
 
     nvs_flash_init();
     esp_zb_platform_config(&platform_config);
