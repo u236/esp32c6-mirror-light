@@ -1,8 +1,11 @@
 #include "esp_log.h"
 #include "esp_zigbee_core.h"
+#include "driver/gpio.h"
+#include "driver/gptimer.h"
 #include "nvs_flash.h"
 
-#define LIGHT_ENDPOINT      0x01
+#define LIGHT_ENDPOINT      1
+#define BUTTON_PIN          9
 
 typedef struct light_data_s
 {
@@ -20,10 +23,30 @@ typedef struct light_data_s
 
 static const char *tag = "zigbee";
 
+static gptimer_handle_t timer;
+static TaskHandle_t button_handle, timer_handle;
+
 static light_data_t light_data;
 static char manufacturer[32], model[32];
 static uint8_t zcl_version = 3, app_version = 1, power_source = 4;
 static uint16_t color_temperature_min = 139, color_temperature_max = 500, color_capabilities = 0x0010;
+
+static void IRAM_ATTR button_handler(void *arg)
+{
+    (void) arg;
+    xTaskResumeFromISR(button_handle);
+}
+
+static bool IRAM_ATTR timer_handler(gptimer_handle_t timer, const gptimer_alarm_event_data_t *event, void *arg)
+{
+    (void) event;
+    (void) arg;
+
+    gptimer_stop(timer);
+    xTaskResumeFromISR(timer_handle);
+
+    return true;
+}
 
 static void set_zcl_string(char *buffer, char *value)
 {
@@ -158,6 +181,38 @@ static void zigbee_task(void *arg)
     esp_zb_stack_main_loop();
 }
 
+static void button_task(void *arg)
+{
+    (void) arg;
+
+    while (1)
+    {
+        vTaskSuspend(NULL);
+
+        if (gpio_get_level(BUTTON_PIN))
+        {
+            gptimer_stop(timer);
+            continue;
+        }
+
+        gptimer_set_raw_count(timer, 0);
+        gptimer_start(timer);
+    }
+}
+
+static void timer_task(void *arg)
+{
+    (void) arg;
+
+    vTaskSuspend(NULL);
+
+    if (!esp_zb_bdb_dev_joined())
+        esp_zb_factory_reset();
+
+    esp_zb_bdb_reset_via_local_action();
+    vTaskDelete(NULL);
+}
+
 void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal)
 {
     esp_zb_app_signal_type_t type = *signal->p_app_signal;
@@ -168,6 +223,10 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal)
         case ESP_ZB_ZDO_SIGNAL_SKIP_STARTUP:
             ESP_LOGI(tag, "Stack initialized");
             start_commissioning(ESP_ZB_BDB_MODE_INITIALIZATION);
+            break;
+
+        case ESP_ZB_ZDO_SIGNAL_LEAVE:
+            esp_zb_factory_reset();
             break;
 
         case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
@@ -210,13 +269,44 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal)
 void app_main(void)
 {
     esp_zb_platform_config_t platform_config;
+    gpio_config_t button_config;
+    gptimer_config_t timer_config;
+    gptimer_event_callbacks_t timer_callbacks;
+    gptimer_alarm_config_t alarm_config;
 
     memset(&platform_config, 0, sizeof(platform_config));
     platform_config.radio_config.radio_mode = ZB_RADIO_MODE_NATIVE;
     platform_config.host_config.host_connection_mode = ZB_HOST_CONNECTION_MODE_NONE;
 
+    memset(&button_config, 0, sizeof(button_config));
+    button_config.pin_bit_mask = 1ULL << BUTTON_PIN;
+    button_config.mode = GPIO_MODE_INPUT;
+    button_config.intr_type = GPIO_INTR_ANYEDGE;
+
+    memset(&timer_config, 0, sizeof(timer_config));
+    timer_config.clk_src = GPTIMER_CLK_SRC_DEFAULT;
+    timer_config.direction = GPTIMER_COUNT_UP;
+    timer_config.resolution_hz = 1000000;
+
+    memset(&timer_callbacks, 0, sizeof(timer_callbacks));
+    timer_callbacks.on_alarm = timer_handler;
+
+    memset(&alarm_config, 0, sizeof(alarm_config));
+    alarm_config.alarm_count = timer_config.resolution_hz * 10;
+
     nvs_flash_init();
     esp_zb_platform_config(&platform_config);
 
+    gpio_config(&button_config);
+    gpio_install_isr_service(0);
+    gpio_isr_handler_add(BUTTON_PIN, button_handler, NULL);
+
+    gptimer_new_timer(&timer_config, &timer);
+    gptimer_register_event_callbacks(timer, &timer_callbacks, NULL);
+    gptimer_set_alarm_action(timer, &alarm_config);
+    gptimer_enable(timer);
+
     xTaskCreate(zigbee_task, "zigbee", 4096, NULL, 5, NULL);
+    xTaskCreate(button_task, "button", 4096, NULL, 0, &button_handle);
+    xTaskCreate(timer_task, "timer", 4096, NULL, 0, &timer_handle);
 }
