@@ -1,32 +1,22 @@
-#include "esp_log.h"
-#include "esp_zigbee_core.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/gptimer.h"
+#include "esp_log.h"
+#include "esp_zigbee_core.h"
 #include "nvs_flash.h"
 #include "config.h"
-
-typedef struct light_data_s
-{
-    uint8_t  status;
-    uint8_t  level;
-    uint8_t  color_h;
-    uint8_t  color_s;
-    uint16_t color_x;
-    uint16_t color_y;
-    uint16_t color_temperature;
-    uint8_t  color_mode;
-    uint16_t crc;
-} light_data_t;
+#include "light.h"
+#include "sensor.h"
 
 static const char *tag = "zigbee";
 
 static gptimer_handle_t timer;
 static TaskHandle_t button_handle, timer_handle;
-static light_data_t light_data;
 
 static char manufacturer[32], model[32];
 static uint8_t zcl_version = ZCL_VERSION, app_version = APP_VERSION, power_source = POWER_SOURCE;
-static uint16_t color_temperature_min = 139, color_temperature_max = 500, color_capabilities = 0x0010;
+static light_data_t light_data;
 
 static void IRAM_ATTR button_handler(void *arg)
 {
@@ -65,9 +55,7 @@ static void attribute_handler(const esp_zb_zcl_set_attr_value_message_t *message
             switch (message->attribute.id)
             {
                 case ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID:
-                    light_data.status = *(uint8_t*) message->attribute.data.value;
-                    ESP_LOGI(tag, "Light is %s", light_data.status ? "on" : "off");
-                    // light_update();
+                    light_set_status(*(uint8_t*) message->attribute.data.value, false);
                     return;
             }
 
@@ -78,9 +66,7 @@ static void attribute_handler(const esp_zb_zcl_set_attr_value_message_t *message
             switch (message->attribute.id)
             {
                 case ESP_ZB_ZCL_ATTR_LEVEL_CONTROL_CURRENT_LEVEL_ID:
-                    light_data.level = *(uint8_t*) message->attribute.data.value;
-                    ESP_LOGI(tag, "Light level is %d", light_data.level);
-                    // light_update();
+                    light_set_level(*(uint8_t*) message->attribute.data.value, false);
                     return;
             }
 
@@ -91,9 +77,7 @@ static void attribute_handler(const esp_zb_zcl_set_attr_value_message_t *message
             switch (message->attribute.id)
             {
                 case ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_TEMPERATURE_ID:
-                    light_data.color_temperature = *(uint16_t*) message->attribute.data.value;
-                    ESP_LOGI(tag, "Light CT is %d", light_data.color_temperature);
-                    // light_update();
+                    light_set_color_temperature(*(uint16_t*) message->attribute.data.value, false);
                     return;
             }
 
@@ -149,7 +133,9 @@ static void zigbee_task(void *arg)
     esp_zb_basic_cluster_add_attr(attr_list_basic, ESP_ZB_ZCL_ATTR_BASIC_POWER_SOURCE_ID, &power_source);
 
     esp_zb_on_off_cluster_add_attr(attr_list_on_off, ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, &light_data.status);
+
     esp_zb_level_cluster_add_attr(attr_list_level, ESP_ZB_ZCL_ATTR_LEVEL_CONTROL_CURRENT_LEVEL_ID, &light_data.level);
+    esp_zb_level_cluster_add_attr(attr_list_level, ESP_ZB_ZCL_ATTR_LEVEL_CONTROL_MIN_LEVEL_ID, &light_data.level_min);
 
     esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_CURRENT_HUE_ID, &light_data.color_h);
     esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_CURRENT_SATURATION_ID, &light_data.color_s);
@@ -158,9 +144,9 @@ static void zigbee_task(void *arg)
     esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_TEMPERATURE_ID, &light_data.color_temperature);
     esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_MODE_ID, &light_data.color_mode);
     esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_ENHANCED_COLOR_MODE_ID, &light_data.color_mode);
-    esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_TEMP_PHYSICAL_MIN_MIREDS_ID, &color_temperature_min);
-    esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_TEMP_PHYSICAL_MAX_MIREDS_ID, &color_temperature_max);
-    esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_CAPABILITIES_ID, &color_capabilities);
+    esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_CAPABILITIES_ID, &light_data.color_capabilities);
+    esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_TEMP_PHYSICAL_MIN_MIREDS_ID, &light_data.color_temperature_min);
+    esp_zb_color_control_cluster_add_attr(attr_list_color, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_TEMP_PHYSICAL_MAX_MIREDS_ID, &light_data.color_temperature_max);
 
     esp_zb_cluster_list_add_basic_cluster(cluster_list, attr_list_basic, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
     esp_zb_cluster_list_add_groups_cluster(cluster_list, attr_list_groups, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
@@ -190,6 +176,7 @@ static void button_task(void *arg)
         if (gpio_get_level(BUTTON_PIN))
         {
             gptimer_stop(timer);
+            light_set_status(light_data.status ? 0 : 1, true);
             continue;
         }
 
@@ -303,6 +290,9 @@ void app_main(void)
     gptimer_register_event_callbacks(timer, &timer_callbacks, NULL);
     gptimer_set_alarm_action(timer, &alarm_config);
     gptimer_enable(timer);
+
+    light_init(&light_data);
+    sensor_init(&light_data);
 
     xTaskCreate(zigbee_task, "zigbee", 4096, NULL, 5, NULL);
     xTaskCreate(button_task, "button", 4096, NULL, 0, &button_handle);
