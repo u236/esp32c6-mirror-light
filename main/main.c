@@ -11,9 +11,7 @@
 
 static const char *tag = "zigbee";
 
-static gptimer_handle_t timer;
-static TaskHandle_t button_handle, timer_handle;
-
+static TaskHandle_t reset_handle, button_handle;
 static char manufacturer[32], model[32];
 static uint8_t zcl_version = ZCL_VERSION, app_version = APP_VERSION, power_source = POWER_SOURCE;
 static light_data_t light_data;
@@ -22,17 +20,6 @@ static void IRAM_ATTR button_handler(void *arg)
 {
     (void) arg;
     xTaskResumeFromISR(button_handle);
-}
-
-static bool IRAM_ATTR timer_handler(gptimer_handle_t timer, const gptimer_alarm_event_data_t *event, void *arg)
-{
-    (void) event;
-    (void) arg;
-
-    gptimer_stop(timer);
-    xTaskResumeFromISR(timer_handle);
-
-    return true;
 }
 
 static void set_zcl_string(char *buffer, char *value)
@@ -102,6 +89,38 @@ static esp_err_t action_handler(esp_zb_core_action_callback_id_t callback_id, co
     return ESP_OK;
 }
 
+static void reset_task(void *arg)
+{
+    (void) arg;
+
+    vTaskDelay(RESET_TIMEOUT);
+
+    if (!esp_zb_bdb_dev_joined())
+        esp_zb_factory_reset();
+
+    esp_zb_bdb_reset_via_local_action();
+    vTaskDelete(NULL);
+}
+
+static void button_task(void *arg)
+{
+    (void) arg;
+
+    while (1)
+    {
+        vTaskSuspend(NULL);
+
+        if (gpio_get_level(BUTTON_PIN))
+        {
+            vTaskDelete(reset_handle);
+            light_set_status(light_data.status ? 0 : 1, true);
+            continue;
+        }
+
+        xTaskCreate(reset_task, "button", 4096, NULL, 0, &reset_handle);
+    }
+}
+
 static void zigbee_task(void *arg)
 {
     (void) arg;
@@ -165,39 +184,6 @@ static void zigbee_task(void *arg)
     esp_zb_stack_main_loop();
 }
 
-static void button_task(void *arg)
-{
-    (void) arg;
-
-    while (1)
-    {
-        vTaskSuspend(NULL);
-
-        if (gpio_get_level(BUTTON_PIN))
-        {
-            gptimer_stop(timer);
-            light_set_status(light_data.status ? 0 : 1, true);
-            continue;
-        }
-
-        gptimer_set_raw_count(timer, 0);
-        gptimer_start(timer);
-    }
-}
-
-static void timer_task(void *arg)
-{
-    (void) arg;
-
-    vTaskSuspend(NULL);
-
-    if (!esp_zb_bdb_dev_joined())
-        esp_zb_factory_reset();
-
-    esp_zb_bdb_reset_via_local_action();
-    vTaskDelete(NULL);
-}
-
 void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal)
 {
     esp_zb_app_signal_type_t type = *signal->p_app_signal;
@@ -255,9 +241,6 @@ void app_main(void)
 {
     esp_zb_platform_config_t platform_config;
     gpio_config_t button_config;
-    gptimer_config_t timer_config;
-    gptimer_event_callbacks_t timer_callbacks;
-    gptimer_alarm_config_t alarm_config;
 
     memset(&platform_config, 0, sizeof(platform_config));
     platform_config.radio_config.radio_mode = ZB_RADIO_MODE_NATIVE;
@@ -268,17 +251,6 @@ void app_main(void)
     button_config.mode = GPIO_MODE_INPUT;
     button_config.intr_type = GPIO_INTR_ANYEDGE;
 
-    memset(&timer_config, 0, sizeof(timer_config));
-    timer_config.clk_src = GPTIMER_CLK_SRC_DEFAULT;
-    timer_config.direction = GPTIMER_COUNT_UP;
-    timer_config.resolution_hz = 1000000;
-
-    memset(&timer_callbacks, 0, sizeof(timer_callbacks));
-    timer_callbacks.on_alarm = timer_handler;
-
-    memset(&alarm_config, 0, sizeof(alarm_config));
-    alarm_config.alarm_count = timer_config.resolution_hz * BUTTON_TIMEOUT;
-
     nvs_flash_init();
     esp_zb_platform_config(&platform_config);
 
@@ -286,15 +258,9 @@ void app_main(void)
     gpio_install_isr_service(0);
     gpio_isr_handler_add(BUTTON_PIN, button_handler, NULL);
 
-    gptimer_new_timer(&timer_config, &timer);
-    gptimer_register_event_callbacks(timer, &timer_callbacks, NULL);
-    gptimer_set_alarm_action(timer, &alarm_config);
-    gptimer_enable(timer);
-
     light_init(&light_data);
     sensor_init(&light_data);
 
-    xTaskCreate(zigbee_task, "zigbee", 4096, NULL, 5, NULL);
     xTaskCreate(button_task, "button", 4096, NULL, 0, &button_handle);
-    xTaskCreate(timer_task, "timer", 4096, NULL, 0, &timer_handle);
+    xTaskCreate(zigbee_task, "zigbee", 4096, NULL, 5, NULL);
 }

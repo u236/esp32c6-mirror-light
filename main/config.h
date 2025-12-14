@@ -9,7 +9,7 @@
 #define POWER_SOURCE            4
 
 #define LIGHT_ENDPOINT          1
-#define BUTTON_TIMEOUT          10
+#define RESET_TIMEOUT           5000
 
 #define BUTTON_PIN              9
 #define LED_PIN                 18
