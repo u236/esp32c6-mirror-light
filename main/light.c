@@ -4,6 +4,7 @@
 #include "driver/ledc.h"
 #include "esp_log.h"
 #include "esp_zigbee_attribute.h"
+#include "esp_zigbee_core.h"
 #include "nvs_flash.h"
 #include "config.h"
 #include "crc16.h"
@@ -126,10 +127,12 @@ void light_set_status(uint8_t status, uint8_t report)
     data->status = status;
     update_data();
 
-    if (!report)
+    if (!report || !esp_zb_bdb_dev_joined())
         return;
 
+    esp_zb_lock_acquire(portMAX_DELAY);
     esp_zb_zcl_set_attribute_val(LIGHT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_ON_OFF, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, &data->status, false);
+    esp_zb_lock_release();
 }
 
 void light_set_level(uint8_t level, uint8_t report)
@@ -141,10 +144,12 @@ void light_set_level(uint8_t level, uint8_t report)
     data->level = level;
     update_data();
 
-    if (!report)
+    if (!report || !esp_zb_bdb_dev_joined())
         return;
 
+    esp_zb_lock_acquire(portMAX_DELAY);
     esp_zb_zcl_set_attribute_val(LIGHT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_LEVEL_CONTROL, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_LEVEL_CONTROL_CURRENT_LEVEL_ID, &data->level, false);
+    esp_zb_lock_release();
 }
 
 void light_set_color_temperature(uint16_t color_temperature, uint8_t report)
@@ -156,8 +161,10 @@ void light_set_color_temperature(uint16_t color_temperature, uint8_t report)
     data->color_temperature = color_temperature;
     update_data();
 
-    if (!report)
+    if (!report || !esp_zb_bdb_dev_joined())
         return;
 
+    esp_zb_lock_acquire(portMAX_DELAY);
     esp_zb_zcl_set_attribute_val(LIGHT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_COLOR_CONTROL, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_COLOR_CONTROL_COLOR_TEMPERATURE_ID, &data->color_temperature, false);
+    esp_zb_lock_release();
 }

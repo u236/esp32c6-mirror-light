@@ -18,7 +18,7 @@ static void check_sensor(void)
 
         if (count >= SENSOR_COUNT_MAX && count % SENSOR_COUNT_MIN == 0 && data->status)
         {
-            int level = data->level + (invert ? -10 : 10);
+            int level = data->level + SENSOR_LIGHT_STEP * (invert ? -1 : 1);
             light_set_level((uint8_t) (level < LEVEL_MIN ? LEVEL_MIN : level > 255 ? 255 : level), true);
         }
 

@@ -27,7 +27,8 @@
 #define COLOR_TEMPERATURE_MIN   153
 #define COLOR_TEMPERATURE_MAX   500
 
-#define SENSOR_COUNT_MIN        5
+#define SENSOR_COUNT_MIN        3
 #define SENSOR_COUNT_MAX        20
+#define SENSOR_LIGHT_STEP       5
 
 #endif
